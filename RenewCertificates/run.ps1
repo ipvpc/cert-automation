@@ -18,5 +18,11 @@ if ($Timer.IsPastDue) {
     Write-Information 'Running a missed certificate check.'
 }
 
+$pfxPassSecure = if (-not [string]::IsNullOrWhiteSpace($env:PFX_PASSWORD)) {
+    [Net.NetworkCredential]::new('', $env:PFX_PASSWORD).SecurePassword
+} else {
+    $null
+}
+
 Invoke-CertificateCheck -Orders $orders -Server $env:ACME_SERVER -Contact $env:ACME_CONTACT_EMAIL `
-    -StorageAccount $env:CERT_STORAGE_ACCOUNT -SmtpConfig $smtpConfig
+    -StorageAccount $env:CERT_STORAGE_ACCOUNT -SmtpConfig $smtpConfig -PfxPassSecure $pfxPassSecure

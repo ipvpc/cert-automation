@@ -192,7 +192,14 @@ function Publish-CertificateArtifact {
 }
 
 function Invoke-CertificateCheck {
-    param([array]$Orders, [string]$Server, [string]$Contact, [string]$StorageAccount, [hashtable]$SmtpConfig = $null)
+    param(
+        [array]$Orders,
+        [string]$Server,
+        [string]$Contact,
+        [string]$StorageAccount,
+        [hashtable]$SmtpConfig = $null,
+        [Security.SecureString]$PfxPassSecure = $null
+    )
 
     $storage = New-AzStorageContext -StorageAccountName $StorageAccount -UseConnectedAccount
     $workPath = [IO.Directory]::CreateTempSubdirectory('cert-renewal-').FullName
@@ -241,8 +248,17 @@ function Invoke-CertificateCheck {
                         if ($hadExistingCert) {
                             Submit-Renewal -Name $order.name -PluginArgs $pluginArgs | Out-Null
                         } else {
-                            New-PACertificate -Name $order.name -Domain $order.domains -Plugin Azure `
-                                -PluginArgs $pluginArgs -AcceptTOS | Out-Null
+                            $newCertParams = @{
+                                Name       = $order.name
+                                Domain     = $order.domains
+                                Plugin     = 'Azure'
+                                PluginArgs = $pluginArgs
+                                AcceptTOS  = $true
+                            }
+                            if ($PfxPassSecure) {
+                                $newCertParams.PfxPassSecure = $PfxPassSecure
+                            }
+                            New-PACertificate @newCertParams | Out-Null
                         }
                     } finally {
                         # Persist the account and order before distributing the cert so delivery can be retried.

@@ -15,11 +15,13 @@
         "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-vaults/providers/Microsoft.KeyVault/vaults/example-vault-two"
       ]
     },
+    "configKeyVaultResourceId": { "value": "" },
+    "pfxPasswordSecretName": { "value": "" },
     "smtpHost": { "value": "" },
     "smtpPort": { "value": 587 },
     "smtpUseSsl": { "value": true },
     "smtpUsername": { "value": "" },
-    "smtpPasswordSecretUri": { "value": "" },
+    "smtpPasswordSecretName": { "value": "" },
     "notifyEmailFrom": { "value": "" },
     "notifyEmailTo": { "value": "" }
   }

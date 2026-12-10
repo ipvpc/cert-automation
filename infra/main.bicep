@@ -1,6 +1,12 @@
 param location string = resourceGroup().location
 param functionAppName string = 'func-cert-${uniqueString(resourceGroup().id)}'
 param storageAccountName string = 'stcert${uniqueString(resourceGroup().id)}'
+param appConfigName string = 'appcs-cert-${uniqueString(resourceGroup().id)}'
+@allowed([
+  'free'
+  'standard'
+])
+param appConfigSku string = 'free'
 
 @description('Resource IDs of existing public Azure DNS zones.')
 @minLength(1)
@@ -18,13 +24,18 @@ param acmeContactEmail string
 param acmeServer string = 'LE_STAGE'
 param renewalSchedule string = '0 0 3 * * *'
 
+@description('Optional resource ID of an existing Azure RBAC Key Vault holding password secrets (e.g. SMTP and PFX passwords).')
+param configKeyVaultResourceId string = ''
+@description('Optional Key Vault secret name for the PFX export password. Leave empty to use the Posh-ACME default.')
+param pfxPasswordSecretName string = ''
+
 @description('Optional SMTP server hostname for renewal email notifications. Leave empty to disable.')
 param smtpHost string = ''
 param smtpPort int = 587
 param smtpUseSsl bool = true
 param smtpUsername string = ''
-@description('Optional Key Vault secret URI for the SMTP password (e.g. https://<vault>.vault.azure.net/secrets/<name>).')
-param smtpPasswordSecretUri string = ''
+@description('Optional Key Vault secret name for the SMTP password in configKeyVaultResourceId.')
+param smtpPasswordSecretName string = ''
 param notifyEmailFrom string = ''
 @description('Comma- or semicolon-separated recipient email addresses for renewal notifications.')
 param notifyEmailTo string = ''
@@ -90,23 +101,65 @@ resource plan 'Microsoft.Web/serverfarms@2024-04-01' = {
   sku: { name: 'Y1', tier: 'Dynamic' }
 }
 
+resource appConfig 'Microsoft.AppConfiguration/configurationStores@2024-05-01' = {
+  name: appConfigName
+  location: location
+  sku: { name: appConfigSku }
+  properties: {
+    disableLocalAuth: true
+  }
+}
+
+var appConfigEntries = concat(
+  [
+    { key: 'CertAutomation:CertStorageAccount', value: storage.name }
+    { key: 'CertAutomation:AcmeServer', value: acmeServer }
+    { key: 'CertAutomation:AcmeContactEmail', value: acmeContactEmail }
+    { key: 'CertAutomation:RenewalSchedule', value: renewalSchedule }
+  ],
+  empty(smtpHost) ? [] : [
+    { key: 'CertAutomation:SmtpHost', value: smtpHost }
+    { key: 'CertAutomation:SmtpPort', value: string(smtpPort) }
+    { key: 'CertAutomation:SmtpUseSsl', value: string(smtpUseSsl) }
+    { key: 'CertAutomation:NotifyEmailFrom', value: notifyEmailFrom }
+    { key: 'CertAutomation:NotifyEmailTo', value: notifyEmailTo }
+  ],
+  empty(smtpHost) || empty(smtpUsername) ? [] : [
+    { key: 'CertAutomation:SmtpUsername', value: smtpUsername }
+  ]
+)
+
+resource appConfigValues 'Microsoft.AppConfiguration/configurationStores/keyValues@2024-05-01' = [for entry in appConfigEntries: {
+  parent: appConfig
+  name: entry.key
+  properties: {
+    value: entry.value
+  }
+}]
+
 var storageConnection = 'DefaultEndpointsProtocol=https;AccountName=${storage.name};AccountKey=${storage.listKeys().keys[0].value};EndpointSuffix=${environment().suffixes.storage}'
+var secretsVaultName = empty(configKeyVaultResourceId) ? '' : last(split(configKeyVaultResourceId, '/'))
+var appConfigEndpoint = appConfig.properties.endpoint
 
 var smtpAppSettings = empty(smtpHost) ? [] : concat(
   [
-    { name: 'SMTP_HOST', value: smtpHost }
-    { name: 'SMTP_PORT', value: string(smtpPort) }
-    { name: 'SMTP_USE_SSL', value: string(smtpUseSsl) }
-    { name: 'NOTIFY_EMAIL_FROM', value: notifyEmailFrom }
-    { name: 'NOTIFY_EMAIL_TO', value: notifyEmailTo }
+    { name: 'SMTP_HOST', value: '@Microsoft.AppConfiguration(Endpoint=${appConfigEndpoint}; Key=CertAutomation:SmtpHost)' }
+    { name: 'SMTP_PORT', value: '@Microsoft.AppConfiguration(Endpoint=${appConfigEndpoint}; Key=CertAutomation:SmtpPort)' }
+    { name: 'SMTP_USE_SSL', value: '@Microsoft.AppConfiguration(Endpoint=${appConfigEndpoint}; Key=CertAutomation:SmtpUseSsl)' }
+    { name: 'NOTIFY_EMAIL_FROM', value: '@Microsoft.AppConfiguration(Endpoint=${appConfigEndpoint}; Key=CertAutomation:NotifyEmailFrom)' }
+    { name: 'NOTIFY_EMAIL_TO', value: '@Microsoft.AppConfiguration(Endpoint=${appConfigEndpoint}; Key=CertAutomation:NotifyEmailTo)' }
   ],
   empty(smtpUsername) ? [] : [
-    { name: 'SMTP_USERNAME', value: smtpUsername }
+    { name: 'SMTP_USERNAME', value: '@Microsoft.AppConfiguration(Endpoint=${appConfigEndpoint}; Key=CertAutomation:SmtpUsername)' }
   ],
-  empty(smtpPasswordSecretUri) ? [] : [
-    { name: 'SMTP_PASSWORD', value: '@Microsoft.KeyVault(SecretUri=${smtpPasswordSecretUri})' }
+  empty(secretsVaultName) || empty(smtpPasswordSecretName) ? [] : [
+    { name: 'SMTP_PASSWORD', value: '@Microsoft.KeyVault(VaultName=${secretsVaultName};SecretName=${smtpPasswordSecretName})' }
   ]
 )
+
+var pfxPasswordSettings = empty(secretsVaultName) || empty(pfxPasswordSecretName) ? [] : [
+  { name: 'PFX_PASSWORD', value: '@Microsoft.KeyVault(VaultName=${secretsVaultName};SecretName=${pfxPasswordSecretName})' }
+]
 
 resource app 'Microsoft.Web/sites@2024-04-01' = {
   name: functionAppName
@@ -130,11 +183,11 @@ resource app 'Microsoft.Web/sites@2024-04-01' = {
         { name: 'WEBSITE_CONTENTSHARE', value: contentShare.name }
         { name: 'WEBSITE_RUN_FROM_PACKAGE', value: '1' }
         { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', value: telemetry.properties.ConnectionString }
-        { name: 'CERT_STORAGE_ACCOUNT', value: storage.name }
-        { name: 'ACME_SERVER', value: acmeServer }
-        { name: 'ACME_CONTACT_EMAIL', value: acmeContactEmail }
-        { name: 'RENEWAL_SCHEDULE', value: renewalSchedule }
-      ], smtpAppSettings)
+        { name: 'CERT_STORAGE_ACCOUNT', value: '@Microsoft.AppConfiguration(Endpoint=${appConfigEndpoint}; Key=CertAutomation:CertStorageAccount)' }
+        { name: 'ACME_SERVER', value: '@Microsoft.AppConfiguration(Endpoint=${appConfigEndpoint}; Key=CertAutomation:AcmeServer)' }
+        { name: 'ACME_CONTACT_EMAIL', value: '@Microsoft.AppConfiguration(Endpoint=${appConfigEndpoint}; Key=CertAutomation:AcmeContactEmail)' }
+        { name: 'RENEWAL_SCHEDULE', value: '@Microsoft.AppConfiguration(Endpoint=${appConfigEndpoint}; Key=CertAutomation:RenewalSchedule)' }
+      ], pfxPasswordSettings, smtpAppSettings)
     }
   }
 }
@@ -149,6 +202,17 @@ resource scmPolicy 'Microsoft.Web/sites/basicPublishingCredentialsPolicies@2024-
   parent: app
   name: 'scm'
   properties: { allow: false }
+}
+
+var appConfigReaderRole = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '516239f1-63e1-4d78-a4de-a74fb236a071')
+resource appConfigPermissions 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  scope: appConfig
+  name: guid(appConfig.id, app.id, appConfigReaderRole)
+  properties: {
+    principalId: app.identity.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: appConfigReaderRole
+  }
 }
 
 var blobContributorRole = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')
@@ -180,5 +244,15 @@ module vaultPermissions 'vault-role.bicep' = [for vaultId in keyVaultResourceIds
   }
 }]
 
+module secretsVaultPermissions 'vault-secrets-role.bicep' = [for vaultId in (empty(configKeyVaultResourceId) ? [] : [configKeyVaultResourceId]): {
+  scope: resourceGroup(split(vaultId, '/')[2], split(vaultId, '/')[4])
+  name: 'cert-secrets-${uniqueString(app.id, vaultId)}'
+  params: {
+    vaultName: last(split(vaultId, '/'))
+    principalId: app.identity.principalId
+  }
+}]
+
 output deployedFunctionAppName string = app.name
 output deployedStorageAccountName string = storage.name
+output deployedAppConfigName string = appConfig.name

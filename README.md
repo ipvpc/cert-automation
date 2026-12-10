@@ -16,7 +16,9 @@ az account set --subscription '<function-app-subscription>'
 ./deploy.ps1 -ResourceGroup '<resource-group>' -ParametersFile ./infra/deployment.local.json
 ```
 
-The template provisions a Windows Consumption Function App with PowerShell 7.4, a storage account, and Application Insights. It assigns DNS Zone Contributor on the specified zones, Key Vault Certificates Officer on the specified vaults, and Storage Blob Data Contributor on the two private blob containers. For a vault using legacy access policies, grant the Function App identity certificate **Get** and **Import** permissions through that policy. The template's vault role assignment applies to Azure RBAC vaults.
+The template provisions a Windows Consumption Function App with PowerShell 7.4, an Azure App Configuration store, a storage account, and Application Insights. Non-secret settings are stored in App Configuration under `CertAutomation:*` and referenced by the Function App via `@Microsoft.AppConfiguration(...)`. Passwords (`SMTP_PASSWORD` and optional `PFX_PASSWORD`) are stored as secrets in an existing Key Vault (`configKeyVaultResourceId`) and referenced via `@Microsoft.KeyVault(...)`.
+
+The template assigns **App Configuration Data Reader** on the App Configuration store, **DNS Zone Contributor** on the specified zones, **Key Vault Certificates Officer** on the target certificate vaults, **Key Vault Secrets User** on `configKeyVaultResourceId` (when set), and **Storage Blob Data Contributor** on the two private blob containers. For a vault using legacy access policies, grant the Function App identity certificate **Get** and **Import** permissions (and secret **Get** on the secrets vault) through that policy. The template's vault role assignments apply to Azure RBAC vaults.
 
 Start with `LE_STAGE`. In staging the function imports under `staging-<certificate-name>` and writes to the `LE_STAGE/` blob prefix. Staging certificates are untrusted by browsers. After checking Application Insights, the blob manifest, and the staging certificate in the vaults, set `acmeServer` to `LE_PROD` and rerun the deployment. Production keeps its own ACME account and uses the configured Key Vault names exactly.
 
@@ -30,21 +32,30 @@ Start with `LE_STAGE`. In staging the function imports under `staging-<certifica
 
 Key Vault import creates a new certificate version. Configure each consuming service to follow the latest version if supported. Services pinned to a specific version need their reference updated separately.
 
-## Email notifications (SMTP)
+## App Configuration and Key Vault secrets
 
-Email notifications are optional and disabled when `smtpHost` / `SMTP_HOST` is empty. To enable them, set the SMTP parameters in `infra/deployment.local.json` (or directly in the Function App settings):
+Non-secret settings live in Azure App Configuration and can be updated there without redeploying:
 
-| Parameter / App Setting | Description |
-| --- | --- |
-| `smtpHost` / `SMTP_HOST` | SMTP server hostname (e.g. `smtp.office365.com`) |
-| `smtpPort` / `SMTP_PORT` | SMTP port (default `587`) |
-| `smtpUseSsl` / `SMTP_USE_SSL` | Enable TLS/STARTTLS (default `true`) |
-| `smtpUsername` / `SMTP_USERNAME` | Optional SMTP username (omit for unauthenticated relay) |
-| `smtpPasswordSecretUri` / `SMTP_PASSWORD` | Key Vault secret URI for the SMTP password (wired as a Key Vault reference), or set `SMTP_PASSWORD` directly in App Settings |
-| `notifyEmailFrom` / `NOTIFY_EMAIL_FROM` | Sender email address |
-| `notifyEmailTo` / `NOTIFY_EMAIL_TO` | Comma- or semicolon-separated recipient email addresses |
+| App Configuration Key | Function App Setting | Description |
+| --- | --- | --- |
+| `CertAutomation:CertStorageAccount` | `CERT_STORAGE_ACCOUNT` | Storage account for ACME state and published certs |
+| `CertAutomation:AcmeServer` | `ACME_SERVER` | `LE_STAGE` or `LE_PROD` |
+| `CertAutomation:AcmeContactEmail` | `ACME_CONTACT_EMAIL` | Let's Encrypt account contact email |
+| `CertAutomation:RenewalSchedule` | `RENEWAL_SCHEDULE` | Six-field timer CRON expression |
+| `CertAutomation:SmtpHost` | `SMTP_HOST` | Optional SMTP server hostname (leave empty to disable email) |
+| `CertAutomation:SmtpPort` | `SMTP_PORT` | SMTP port (default `587`) |
+| `CertAutomation:SmtpUseSsl` | `SMTP_USE_SSL` | Enable TLS/STARTTLS (default `true`) |
+| `CertAutomation:SmtpUsername` | `SMTP_USERNAME` | Optional SMTP username (omit for unauthenticated relay) |
+| `CertAutomation:NotifyEmailFrom` | `NOTIFY_EMAIL_FROM` | Sender email address |
+| `CertAutomation:NotifyEmailTo` | `NOTIFY_EMAIL_TO` | Comma- or semicolon-separated recipient email addresses |
 
-If you use `smtpPasswordSecretUri`, grant the Function App's managed identity **Key Vault Secrets User** (or secret **Get** on a legacy access policy) on the vault holding that secret.
+Passwords are never stored in App Configuration or Bicep parameter files. Create the secrets in your Key Vault first, then set `configKeyVaultResourceId` and the secret names in `infra/deployment.local.json`:
+
+| Parameter | Function App Setting | Description |
+| --- | --- | --- |
+| `configKeyVaultResourceId` | — | Resource ID of the Key Vault holding password secrets (can be one of your existing vaults) |
+| `smtpPasswordSecretName` | `SMTP_PASSWORD` | Key Vault secret name for the SMTP password |
+| `pfxPasswordSecretName` | `PFX_PASSWORD` | Optional Key Vault secret name for the PFX export password (defaults to `poshacme` when omitted) |
 
 ## Certificate files in Blob Storage
 
@@ -59,6 +70,6 @@ Read `<ACME server>/<order name>/latest.json` in the private `certificates` cont
 | `cert.pfx` | PKCS#12 leaf certificate and private key |
 | `fullchain.pfx` | PKCS#12 leaf certificate, chain and private key |
 
-For nginx use `fullchain.cer` with `cert.key`. For IIS use `fullchain.pfx`. PFX files use Posh-ACME's default password, `poshacme`. Restrict access to both containers because the state archive contains the ACME account key and both containers contain TLS private keys. Blob versions and older thumbprint folders are retained. Set your storage retention policy around your rollback requirements.
+For nginx use `fullchain.cer` with `cert.key`. For IIS use `fullchain.pfx`. PFX files use the Key Vault `PFX_PASSWORD` secret when configured, or Posh-ACME's default password (`poshacme`) otherwise. Restrict access to both containers because the state archive contains the ACME account key and both containers contain TLS private keys. Blob versions and older thumbprint folders are retained. Set your storage retention policy around your rollback requirements.
 
 Inspired by [AzFuncCertRenewal](https://github.com/RylandDeGregory/AzFuncCertRenewal).
