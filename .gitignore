@@ -4,3 +4,5 @@ certificates.json
 infra/deployment.local.json
 *.zip
 .azurite/
+iis/iis-sync.json
+*.dpapi

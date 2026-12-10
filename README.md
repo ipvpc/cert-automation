@@ -72,4 +72,33 @@ Read `<ACME server>/<order name>/latest.json` in the private `certificates` cont
 
 For nginx use `fullchain.cer` with `cert.key`. For IIS use `fullchain.pfx`. PFX files use the Key Vault `PFX_PASSWORD` secret when configured, or Posh-ACME's default password (`poshacme`) otherwise. Restrict access to both containers because the state archive contains the ACME account key and both containers contain TLS private keys. Blob versions and older thumbprint folders are retained. Set your storage retention policy around your rollback requirements.
 
+## Automating remote IIS servers (on-prem and Azure)
+
+The `iis/` folder contains a lightweight pull script (`Sync-IisCertificates.ps1`) that works on Windows PowerShell 5.1 and PowerShell 7+ without installing the `Az` module. It pulls the latest certificate directly from Azure Key Vault over HTTPS (outbound 443 only) and supports both activation modes:
+
+- **`DirectBinding`**: Imports the PFX into `Cert:\LocalMachine\WebHosting` (or `My`), rebinds matching IIS HTTPS bindings only when the thumbprint changes, and optionally prunes expired certificates.
+- **`CCS` (Centralized Certificate Store)**: Re-encrypts the PFX with your IIS CCS private-key password and atomically writes `<domain>.pfx` (wildcards like `*.example.com` map to `_.example.com.pfx`) to your SMB/Azure Files share.
+
+### Setup on an IIS server
+
+1. Grant the server's identity **Key Vault Certificates User** and **Key Vault Secrets User** on the target Key Vault (or certificate **Get** + secret **Get** on legacy access policies).
+2. Copy `iis/iis-sync.example.json` to `iis/iis-sync.json` and set `auth.mode`:
+   - `AzureVM` — Azure VMs with a Managed Identity.
+   - `AzureArc` — On-prem Windows servers onboarded to Azure Arc.
+   - `ServicePrincipal` — Standalone on-prem servers using an Entra App Registration (`tenantId`, `clientId`, and `clientSecretDpapiPath` or `clientSecretEnvVar`).
+3. If using DPAPI files for `clientSecretDpapiPath` or `ccsPasswordDpapiPath`, create them under the same account that runs the Scheduled Task:
+
+```powershell
+Read-Host -AsSecureString | ConvertFrom-SecureString | Set-Content C:\CertSync\ccs-password.dpapi
+```
+
+4. Test once and register the daily Scheduled Task:
+
+```powershell
+.\iis\Sync-IisCertificates.ps1 -ConfigPath .\iis\iis-sync.json
+.\iis\Install-IisCertSyncTask.ps1 -ConfigPath C:\CertSync\iis-sync.json -DailyAt '03:30'
+```
+
+For CCS on a domain SMB share, pass `-RunAsAccount 'DOMAIN\gmsa-certsync$'` (or a domain service account with write access to the share).
+
 Inspired by [AzFuncCertRenewal](https://github.com/RylandDeGregory/AzFuncCertRenewal).

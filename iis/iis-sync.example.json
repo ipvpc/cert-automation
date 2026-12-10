@@ -1,0 +1,27 @@
+{
+  "auth": {
+    "mode": "AzureArc",
+    "tenantId": "",
+    "clientId": "",
+    "clientSecretDpapiPath": ""
+  },
+  "certificates": [
+    {
+      "mode": "DirectBinding",
+      "keyVaultName": "example-vault-one",
+      "keyVaultCertName": "example-com-tls",
+      "storeName": "WebHosting",
+      "sites": ["Default Web Site"],
+      "hostHeaders": ["example.com", "*.example.com"],
+      "pruneOldCertificates": true
+    },
+    {
+      "mode": "CCS",
+      "keyVaultName": "example-vault-one",
+      "keyVaultCertName": "example-com-tls",
+      "ccsPath": "\\\\fileserver\\iis-certs",
+      "domains": ["example.com", "*.example.com"],
+      "ccsPasswordDpapiPath": "C:\\CertSync\\ccs-password.dpapi"
+    }
+  ]
+}
