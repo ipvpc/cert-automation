@@ -1,0 +1,6 @@
+local.settings.json
+certificates.json
+*.local.bicepparam
+infra/deployment.local.json
+*.zip
+.azurite/

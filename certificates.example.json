@@ -1,0 +1,9 @@
+[
+  {
+    "name": "example-com",
+    "domains": ["example.com", "*.example.com"],
+    "dnsSubscriptionId": "00000000-0000-0000-0000-000000000000",
+    "keyVaults": ["example-vault-one", "example-vault-two"],
+    "keyVaultCertName": "example-com-tls"
+  }
+]

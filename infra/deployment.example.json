@@ -1,0 +1,19 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "acmeContactEmail": { "value": "admin@example.com" },
+    "acmeServer": { "value": "LE_STAGE" },
+    "dnsZoneResourceIds": {
+      "value": [
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-dns/providers/Microsoft.Network/dnsZones/example.com"
+      ]
+    },
+    "keyVaultResourceIds": {
+      "value": [
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-vaults/providers/Microsoft.KeyVault/vaults/example-vault-one",
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-vaults/providers/Microsoft.KeyVault/vaults/example-vault-two"
+      ]
+    }
+  }
+}
