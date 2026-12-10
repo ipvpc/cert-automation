@@ -144,6 +144,31 @@ function Send-RenewalNotification {
     Write-Information "Sent $Action notification for $($Order.name) to $($SmtpConfig.To)."
 }
 
+function Send-FailureNotification {
+    param(
+        [hashtable]$SmtpConfig,
+        [string]$Server,
+        [string[]]$Failures
+    )
+
+    if (-not $SmtpConfig -or [string]::IsNullOrWhiteSpace($SmtpConfig.Host) -or -not $Failures -or $Failures.Count -eq 0) {
+        return
+    }
+
+    $subject = "[$Server] Certificate Automation FAILED ($($Failures.Count) error(s))"
+    $failureLines = ($Failures | ForEach-Object { "- $_" }) -join [Environment]::NewLine
+    $body = @(
+        "ACME Server: $Server"
+        "Timestamp (UTC): $([DateTimeOffset]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss UTC'))"
+        ''
+        'Failures:'
+        $failureLines
+    ) -join [Environment]::NewLine
+
+    Send-SmtpMessage -SmtpConfig $SmtpConfig -Subject $subject -Body $body
+    Write-Information "Sent failure notification ($($Failures.Count) error(s)) to $($SmtpConfig.To)."
+}
+
 function Save-AcmeState {
     param($Storage, [string]$StateBlob, [string]$StatePath, [string]$ArchivePath)
 
@@ -312,9 +337,22 @@ function Invoke-CertificateCheck {
                 }
             }
         }
-        if ($failures.Count) { throw ($failures -join [Environment]::NewLine) }
+    } catch {
+        $failures.Add("Run failure: $($_.Exception.Message)")
     } finally {
         $env:POSHACME_HOME = $previousAcmeHome
-        Remove-Item -LiteralPath $workPath -Recurse -Force
+        Remove-Item -LiteralPath $workPath -Recurse -Force -ErrorAction Ignore
+    }
+
+    if ($failures.Count) {
+        $nonEmailFailures = @($failures | Where-Object { $_ -notlike 'Email notification for *' })
+        if ($nonEmailFailures.Count -gt 0 -and $SmtpConfig -and -not [string]::IsNullOrWhiteSpace($SmtpConfig.Host)) {
+            try {
+                Send-FailureNotification -SmtpConfig $SmtpConfig -Server $Server -Failures $failures.ToArray()
+            } catch {
+                Write-Warning "Failed to send failure notification email: $($_.Exception.Message)"
+            }
+        }
+        throw ($failures -join [Environment]::NewLine)
     }
 }
