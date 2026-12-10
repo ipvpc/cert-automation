@@ -25,9 +25,26 @@ Start with `LE_STAGE`. In staging the function imports under `staging-<certifica
 - The function restores its account and orders from a private `acme-state/<ACME server>/state.zip` blob. An empty installation creates a Let's Encrypt account automatically.
 - A missing certificate starts a new ACME order. Renewal uses the order's renewal window. Posh-ACME writes DNS-01 challenge TXT records to the public Azure DNS zone and completes the challenge with Let's Encrypt.
 - Updated ACME state is uploaded before the new certificate is distributed. Every run checks the current thumbprint in each configured vault and imports `fullchain.pfx` only when the vault is missing the certificate or has a different version. A destination failure is recorded while the run continues with the remaining destinations. Once the failure is resolved, a later run can deliver the saved certificate.
+- When SMTP is configured, the function sends a notification email after each issuance or renewal with the domains, thumbprint, UTC expiry, blob path, and per-vault import status. Runs where no certificate changed do not send email.
 - Adding a vault only requires updating the configuration and granting access. To change the DNS names in an existing order, give the replacement a new order name and keep the same `keyVaultCertName` if it should replace the deployed certificate.
 
 Key Vault import creates a new certificate version. Configure each consuming service to follow the latest version if supported. Services pinned to a specific version need their reference updated separately.
+
+## Email notifications (SMTP)
+
+Email notifications are optional and disabled when `smtpHost` / `SMTP_HOST` is empty. To enable them, set the SMTP parameters in `infra/deployment.local.json` (or directly in the Function App settings):
+
+| Parameter / App Setting | Description |
+| --- | --- |
+| `smtpHost` / `SMTP_HOST` | SMTP server hostname (e.g. `smtp.office365.com`) |
+| `smtpPort` / `SMTP_PORT` | SMTP port (default `587`) |
+| `smtpUseSsl` / `SMTP_USE_SSL` | Enable TLS/STARTTLS (default `true`) |
+| `smtpUsername` / `SMTP_USERNAME` | Optional SMTP username (omit for unauthenticated relay) |
+| `smtpPasswordSecretUri` / `SMTP_PASSWORD` | Key Vault secret URI for the SMTP password (wired as a Key Vault reference), or set `SMTP_PASSWORD` directly in App Settings |
+| `notifyEmailFrom` / `NOTIFY_EMAIL_FROM` | Sender email address |
+| `notifyEmailTo` / `NOTIFY_EMAIL_TO` | Comma- or semicolon-separated recipient email addresses |
+
+If you use `smtpPasswordSecretUri`, grant the Function App's managed identity **Key Vault Secrets User** (or secret **Get** on a legacy access policy) on the vault holding that secret.
 
 ## Certificate files in Blob Storage
 

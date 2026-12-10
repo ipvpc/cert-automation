@@ -18,6 +18,17 @@ param acmeContactEmail string
 param acmeServer string = 'LE_STAGE'
 param renewalSchedule string = '0 0 3 * * *'
 
+@description('Optional SMTP server hostname for renewal email notifications. Leave empty to disable.')
+param smtpHost string = ''
+param smtpPort int = 587
+param smtpUseSsl bool = true
+param smtpUsername string = ''
+@description('Optional Key Vault secret URI for the SMTP password (e.g. https://<vault>.vault.azure.net/secrets/<name>).')
+param smtpPasswordSecretUri string = ''
+param notifyEmailFrom string = ''
+@description('Comma- or semicolon-separated recipient email addresses for renewal notifications.')
+param notifyEmailTo string = ''
+
 resource storage 'Microsoft.Storage/storageAccounts@2024-01-01' = {
   name: storageAccountName
   location: location
@@ -81,6 +92,22 @@ resource plan 'Microsoft.Web/serverfarms@2024-04-01' = {
 
 var storageConnection = 'DefaultEndpointsProtocol=https;AccountName=${storage.name};AccountKey=${storage.listKeys().keys[0].value};EndpointSuffix=${environment().suffixes.storage}'
 
+var smtpAppSettings = empty(smtpHost) ? [] : concat(
+  [
+    { name: 'SMTP_HOST', value: smtpHost }
+    { name: 'SMTP_PORT', value: string(smtpPort) }
+    { name: 'SMTP_USE_SSL', value: string(smtpUseSsl) }
+    { name: 'NOTIFY_EMAIL_FROM', value: notifyEmailFrom }
+    { name: 'NOTIFY_EMAIL_TO', value: notifyEmailTo }
+  ],
+  empty(smtpUsername) ? [] : [
+    { name: 'SMTP_USERNAME', value: smtpUsername }
+  ],
+  empty(smtpPasswordSecretUri) ? [] : [
+    { name: 'SMTP_PASSWORD', value: '@Microsoft.KeyVault(SecretUri=${smtpPasswordSecretUri})' }
+  ]
+)
+
 resource app 'Microsoft.Web/sites@2024-04-01' = {
   name: functionAppName
   location: location
@@ -88,13 +115,14 @@ resource app 'Microsoft.Web/sites@2024-04-01' = {
   identity: { type: 'SystemAssigned' }
   properties: {
     httpsOnly: true
+    keyVaultReferenceIdentity: 'SystemAssigned'
     serverFarmId: plan.id
     siteConfig: {
       powerShellVersion: '7.4'
       ftpsState: 'Disabled'
       minTlsVersion: '1.2'
       scmMinTlsVersion: '1.2'
-      appSettings: [
+      appSettings: concat([
         { name: 'FUNCTIONS_EXTENSION_VERSION', value: '~4' }
         { name: 'FUNCTIONS_WORKER_RUNTIME', value: 'powershell' }
         { name: 'AzureWebJobsStorage', value: storageConnection }
@@ -106,7 +134,7 @@ resource app 'Microsoft.Web/sites@2024-04-01' = {
         { name: 'ACME_SERVER', value: acmeServer }
         { name: 'ACME_CONTACT_EMAIL', value: acmeContactEmail }
         { name: 'RENEWAL_SCHEDULE', value: renewalSchedule }
-      ]
+      ], smtpAppSettings)
     }
   }
 }

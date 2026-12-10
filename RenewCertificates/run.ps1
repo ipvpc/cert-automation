@@ -6,6 +6,7 @@ $ProgressPreference = 'SilentlyContinue'
 . (Join-Path $PSScriptRoot 'CertificateAutomation.ps1')
 $configFile = Join-Path $PSScriptRoot '../certificates.json'
 $orders = Read-CertificateConfiguration -Path $configFile
+$smtpConfig = Read-SmtpConfiguration
 
 if ($env:ACME_SERVER -notin @('LE_STAGE', 'LE_PROD') -or
     [string]::IsNullOrWhiteSpace($env:ACME_CONTACT_EMAIL) -or
@@ -18,4 +19,4 @@ if ($Timer.IsPastDue) {
 }
 
 Invoke-CertificateCheck -Orders $orders -Server $env:ACME_SERVER -Contact $env:ACME_CONTACT_EMAIL `
-    -StorageAccount $env:CERT_STORAGE_ACCOUNT
+    -StorageAccount $env:CERT_STORAGE_ACCOUNT -SmtpConfig $smtpConfig

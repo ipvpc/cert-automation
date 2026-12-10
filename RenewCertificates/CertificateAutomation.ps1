@@ -45,6 +45,105 @@ function Read-CertificateConfiguration {
     return $orders
 }
 
+function Read-SmtpConfiguration {
+    if ([string]::IsNullOrWhiteSpace($env:SMTP_HOST)) {
+        return $null
+    }
+
+    $port = 587
+    if (-not [string]::IsNullOrWhiteSpace($env:SMTP_PORT)) {
+        if (-not [int]::TryParse($env:SMTP_PORT, [ref]$port) -or $port -lt 1 -or $port -gt 65535) {
+            throw 'SMTP_PORT must be a port number between 1 and 65535.'
+        }
+    }
+
+    $useSsl = $true
+    if (-not [string]::IsNullOrWhiteSpace($env:SMTP_USE_SSL)) {
+        $useSsl = $env:SMTP_USE_SSL -notin @('false', '0', 'no')
+    }
+
+    if ([string]::IsNullOrWhiteSpace($env:NOTIFY_EMAIL_FROM) -or
+        [string]::IsNullOrWhiteSpace($env:NOTIFY_EMAIL_TO)) {
+        throw 'Set NOTIFY_EMAIL_FROM and NOTIFY_EMAIL_TO when SMTP_HOST is configured.'
+    }
+
+    return @{
+        Host     = $env:SMTP_HOST.Trim()
+        Port     = $port
+        UseSsl   = $useSsl
+        Username = $env:SMTP_USERNAME
+        Password = $env:SMTP_PASSWORD
+        From     = $env:NOTIFY_EMAIL_FROM.Trim()
+        To       = $env:NOTIFY_EMAIL_TO.Trim()
+    }
+}
+
+function Send-SmtpMessage {
+    param([hashtable]$SmtpConfig, [string]$Subject, [string]$Body)
+
+    $recipients = @($SmtpConfig.To -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($recipients.Count -eq 0) {
+        throw 'NOTIFY_EMAIL_TO must contain at least one email address.'
+    }
+
+    $message = [System.Net.Mail.MailMessage]::new()
+    $client = [System.Net.Mail.SmtpClient]::new($SmtpConfig.Host, [int]$SmtpConfig.Port)
+    try {
+        $message.From = [System.Net.Mail.MailAddress]::new($SmtpConfig.From)
+        foreach ($recipient in $recipients) {
+            $message.To.Add($recipient)
+        }
+        $message.Subject = $Subject
+        $message.Body = $Body
+
+        $client.EnableSsl = [bool]$SmtpConfig.UseSsl
+        if (-not [string]::IsNullOrWhiteSpace($SmtpConfig.Username)) {
+            $client.Credentials = [System.Net.NetworkCredential]::new($SmtpConfig.Username, $SmtpConfig.Password)
+        }
+        $client.Send($message)
+    } finally {
+        $client.Dispose()
+        $message.Dispose()
+    }
+}
+
+function Send-RenewalNotification {
+    param(
+        [hashtable]$SmtpConfig,
+        [string]$Server,
+        [hashtable]$Order,
+        [string]$Action,
+        $Certificate,
+        [string[]]$VaultResults
+    )
+
+    if (-not $SmtpConfig -or [string]::IsNullOrWhiteSpace($SmtpConfig.Host)) {
+        return
+    }
+
+    $subject = "[$Server] Certificate $($Action): $($Order.name)"
+    $vaultSummary = if ($VaultResults -and $VaultResults.Count -gt 0) {
+        ($VaultResults | ForEach-Object { "- $_" }) -join [Environment]::NewLine
+    } else {
+        '- none'
+    }
+    $body = @(
+        "Action: $Action"
+        "ACME Server: $Server"
+        "Order: $($Order.name)"
+        "Domains: $($Order.domains -join ', ')"
+        "Thumbprint: $($Certificate.Thumbprint)"
+        "Expires (UTC): $($Certificate.NotAfter.ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss UTC'))"
+        "Blob Path: certificates/$Server/$($Order.name)/$($Certificate.Thumbprint)/"
+        ''
+        'Key Vault Results:'
+        $vaultSummary
+    ) -join [Environment]::NewLine
+
+    Send-SmtpMessage -SmtpConfig $SmtpConfig -Subject $subject -Body $body
+    Write-Information "Sent $Action notification for $($Order.name) to $($SmtpConfig.To)."
+}
+
 function Save-AcmeState {
     param($Storage, [string]$StateBlob, [string]$StatePath, [string]$ArchivePath)
 
@@ -93,7 +192,7 @@ function Publish-CertificateArtifact {
 }
 
 function Invoke-CertificateCheck {
-    param([array]$Orders, [string]$Server, [string]$Contact, [string]$StorageAccount)
+    param([array]$Orders, [string]$Server, [string]$Contact, [string]$StorageAccount, [hashtable]$SmtpConfig = $null)
 
     $storage = New-AzStorageContext -StorageAccountName $StorageAccount -UseConnectedAccount
     $workPath = [IO.Directory]::CreateTempSubdirectory('cert-renewal-').FullName
@@ -121,6 +220,7 @@ function Invoke-CertificateCheck {
         }
 
         foreach ($order in $Orders) {
+            $action = $null
             try {
                 $acmeOrder = Get-PAOrder -Name $order.name
                 if ($acmeOrder) {
@@ -130,13 +230,15 @@ function Invoke-CertificateCheck {
                     }
                 }
                 $cert = Get-PACertificate -Name $order.name
+                $previousThumbprint = if ($cert) { $cert.Thumbprint } else { $null }
                 if (-not $cert -or -not $acmeOrder.RenewAfter -or [DateTimeOffset]::Parse($acmeOrder.RenewAfter) -le [DateTimeOffset]::UtcNow) {
                     $pluginArgs = @{
                         AZSubscriptionId = $order.dnsSubscriptionId
                         AZAccessTokenSecure = (Get-AzAccessToken -ResourceTypeName Arm).Token
                     }
+                    $hadExistingCert = [bool]$cert
                     try {
-                        if ($cert) {
+                        if ($hadExistingCert) {
                             Submit-Renewal -Name $order.name -PluginArgs $pluginArgs | Out-Null
                         } else {
                             New-PACertificate -Name $order.name -Domain $order.domains -Plugin Azure `
@@ -147,6 +249,9 @@ function Invoke-CertificateCheck {
                         Save-AcmeState -Storage $storage -StateBlob $stateBlob -StatePath $statePath -ArchivePath $archivePath
                     }
                     $cert = Get-PACertificate -Name $order.name
+                    if ($cert -and $cert.Thumbprint -ne $previousThumbprint) {
+                        $action = if ($hadExistingCert) { 'Renewed' } else { 'Issued' }
+                    }
                 }
                 if (-not $cert -or $cert.NotAfter -le (Get-Date)) {
                     throw 'There is no current certificate to distribute.'
@@ -164,6 +269,7 @@ function Invoke-CertificateCheck {
 
             $vaultCertName = $order.keyVaultCertName
             if ($Server -eq 'LE_STAGE') { $vaultCertName = "staging-$vaultCertName" }
+            $vaultResults = [System.Collections.Generic.List[string]]::new()
             foreach ($vault in $order.keyVaults) {
                 try {
                     $current = Get-AzKeyVaultCertificate -VaultName $vault -Name $vaultCertName
@@ -171,9 +277,22 @@ function Invoke-CertificateCheck {
                         Import-AzKeyVaultCertificate -VaultName $vault -Name $vaultCertName `
                             -FilePath $cert.PfxFullChain -Password $cert.PfxPass | Out-Null
                         Write-Information "Imported $($cert.Thumbprint) into $vault/$vaultCertName."
+                        $vaultResults.Add("$vault/$($vaultCertName): imported")
+                    } else {
+                        $vaultResults.Add("$vault/$($vaultCertName): unchanged")
                     }
                 } catch {
                     $failures.Add("Key Vault '$vault/$vaultCertName': $($_.Exception.Message)")
+                    $vaultResults.Add("$vault/$($vaultCertName): failed ($($_.Exception.Message))")
+                }
+            }
+
+            if ($action -and $SmtpConfig -and -not [string]::IsNullOrWhiteSpace($SmtpConfig.Host)) {
+                try {
+                    Send-RenewalNotification -SmtpConfig $SmtpConfig -Server $Server -Order $order `
+                        -Action $action -Certificate $cert -VaultResults $vaultResults.ToArray()
+                } catch {
+                    $failures.Add("Email notification for '$($order.name)': $($_.Exception.Message)")
                 }
             }
         }
